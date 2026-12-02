@@ -1,3 +1,25 @@
+# Environment
 .env
+
+# Database files
 *.db
+*.db-shm
+*.db-wal
+
+# Build output
 /bin/
+
+# Test coverage
+coverage.out
+coverage.html
+
+# Output files from pipeline exports
+/output/
+
+# Go build cache
+*.exe
+*.test
+
+# OS files
+.DS_Store
+Thumbs.db

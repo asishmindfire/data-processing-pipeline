@@ -35,6 +35,7 @@ type Job struct {
 	ID        string     `json:"id"`
 	Spec      JobSpec    `json:"spec"`
 	Status    JobStatus  `json:"status"`
+	Metrics   *Metrics   `json:"metrics"`
 	Progress  float64    `json:"progress"` // 0.0 to 100.0
 	StartTime *time.Time `json:"start_time"`
 	EndTime   *time.Time `json:"end_time"`
