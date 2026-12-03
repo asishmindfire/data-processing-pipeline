@@ -100,7 +100,9 @@ func ReadJSON(ctx context.Context, jobID string, url string, out chan<- models.R
 	return nil
 }
 
-// ReadAPI reads from a REST API endpoint and sends records to out channel
+// ReadAPI reads from a REST API endpoint and handles both array and object responses.
+// Supports: top-level arrays (JSONPlaceholder, CoinGecko), nested arrays (RandomUser),
+// and single objects (Open-Meteo).
 func ReadAPI(ctx context.Context, jobID string, endpoint string, out chan<- models.Record) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -113,9 +115,38 @@ func ReadAPI(ctx context.Context, jobID string, endpoint string, out chan<- mode
 	}
 	defer resp.Body.Close()
 
-	var items []map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&items); err != nil {
+	// decode into raw interface{} first to handle both arrays and objects
+	var raw interface{}
+	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
 		return fmt.Errorf("api decode failed: %w", err)
+	}
+
+	// extract records depending on response shape
+	var items []map[string]interface{}
+	switch v := raw.(type) {
+	case []interface{}:
+		// top-level array: [{...}, {...}] e.g. JSONPlaceholder, CoinGecko
+		for _, item := range v {
+			if m, ok := item.(map[string]interface{}); ok {
+				items = append(items, m)
+			}
+		}
+	case map[string]interface{}:
+		// top-level object: look for first array field e.g. RandomUser → "results"
+		for _, val := range v {
+			if arr, ok := val.([]interface{}); ok {
+				for _, item := range arr {
+					if m, ok := item.(map[string]interface{}); ok {
+						items = append(items, m)
+					}
+				}
+				break // use first array field found
+			}
+		}
+		// if no array found (e.g. Open-Meteo single object), treat whole object as one record
+		if len(items) == 0 {
+			items = append(items, v)
+		}
 	}
 
 	for _, item := range items {
@@ -125,16 +156,16 @@ func ReadAPI(ctx context.Context, jobID string, endpoint string, out chan<- mode
 		default:
 		}
 
-		raw := make(map[string]string)
+		rawFields := make(map[string]string)
 		for k, v := range item {
-			raw[k] = fmt.Sprintf("%v", v)
+			rawFields[k] = fmt.Sprintf("%v", v)
 		}
 
 		out <- models.Record{
 			ID:        fmt.Sprintf("%s-%d", jobID, time.Now().UnixNano()),
 			JobID:     jobID,
 			Source:    models.SourceAPI,
-			Raw:       raw,
+			Raw:       rawFields,
 			Fields:    item,
 			CreatedAt: time.Now(),
 		}

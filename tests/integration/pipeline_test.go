@@ -12,13 +12,13 @@ import (
 	"github.com/asishmindfire/data-processing-pipeline/internal/models"
 	"github.com/asishmindfire/data-processing-pipeline/internal/pipeline"
 	"github.com/asishmindfire/data-processing-pipeline/internal/store"
-	_ "github.com/mattn/go-sqlite3"
+	_ "modernc.org/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func setupTestDB(t *testing.T) *sql.DB {
-	db, err := sql.Open("sqlite3", ":memory:") // in-memory DB for tests
+	db, err := sql.Open("sqlite", ":memory:") // in-memory DB for tests
 	require.NoError(t, err)
 
 	_, err = db.Exec(`

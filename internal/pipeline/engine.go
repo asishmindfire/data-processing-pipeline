@@ -10,12 +10,16 @@ import (
 	"github.com/asishmindfire/data-processing-pipeline/internal/store"
 )
 
+// Engine is the pipeline orchestrator. It wires all five stages together,
+// creates channels, launches goroutines, and manages the job lifecycle
+// from pending → running → completed/cancelled/failed.
 type Engine struct {
 	jobStore   *store.JobStore
 	errorStore *store.ErrorStore
 	db         *sql.DB
 }
 
+// NewEngine creates an Engine with the given job store, error store, and database.
 func NewEngine(jobStore *store.JobStore, errorStore *store.ErrorStore, db *sql.DB) *Engine {
 	return &Engine{
 		jobStore:   jobStore,

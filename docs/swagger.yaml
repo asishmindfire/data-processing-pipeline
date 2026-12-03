@@ -1,0 +1,368 @@
+basePath: /
+definitions:
+  models.ExportTarget:
+    properties:
+      path:
+        description: file path or db table name
+        type: string
+      type:
+        description: '"db", "csv", "json"'
+        type: string
+    type: object
+  models.InputSource:
+    properties:
+      type:
+        description: '"csv", "json", "api"'
+        type: string
+      url:
+        description: where to fetch data from
+        type: string
+    type: object
+  models.Job:
+    properties:
+      created_at:
+        type: string
+      end_time:
+        type: string
+      id:
+        type: string
+      metrics:
+        $ref: '#/definitions/models.Metrics'
+      progress:
+        type: number
+      spec:
+        $ref: '#/definitions/models.JobSpec'
+      start_time:
+        type: string
+      status:
+        $ref: '#/definitions/models.JobStatus'
+      updated_at:
+        type: string
+    type: object
+  models.JobSpec:
+    properties:
+      aggregation_fields:
+        items:
+          type: string
+        type: array
+      export_targets:
+        items:
+          $ref: '#/definitions/models.ExportTarget'
+        type: array
+      sources:
+        items:
+          $ref: '#/definitions/models.InputSource'
+        type: array
+      transform_workers:
+        type: integer
+      transformation_rules:
+        additionalProperties:
+          type: string
+        type: object
+      validation_workers:
+        type: integer
+    type: object
+  models.JobStatus:
+    enum:
+    - pending
+    - running
+    - completed
+    - cancelled
+    - failed
+    type: string
+    x-enum-comments:
+      StatusCancelled: stopped by user
+      StatusCompleted: finished successfully
+      StatusFailed: crashed with error
+      StatusPending: created, not started yet
+      StatusRunning: pipeline is active
+    x-enum-descriptions:
+    - created, not started yet
+    - pipeline is active
+    - finished successfully
+    - stopped by user
+    - crashed with error
+    x-enum-varnames:
+    - StatusPending
+    - StatusRunning
+    - StatusCompleted
+    - StatusCancelled
+    - StatusFailed
+  models.Metrics:
+    properties:
+      end_time:
+        description: nil if still running
+        type: string
+      error_count:
+        description: total failed records
+        type: integer
+      percent_complete:
+        description: 0.0 to 100.0
+        type: number
+      processed_count:
+        description: total records processed
+        type: integer
+      records_per_sec:
+        description: throughput rate
+        type: number
+      stage_latencies:
+        description: per-stage timing
+        items:
+          $ref: '#/definitions/models.StageLatency'
+        type: array
+      start_time:
+        type: string
+    type: object
+  models.PipelineError:
+    properties:
+      id:
+        type: integer
+      job_id:
+        type: string
+      message:
+        description: what went wrong
+        type: string
+      record:
+        description: the raw record that failed (as JSON string)
+        type: string
+      stage:
+        description: '"validation", "transformation", etc.'
+        type: string
+      timestamp:
+        type: string
+    type: object
+  models.StageLatency:
+    properties:
+      duration_ms:
+        description: duration in milliseconds
+        type: integer
+      end_time:
+        description: nil if stage still running
+        type: string
+      stage:
+        description: '"ingestion", "validation", etc.'
+        type: string
+      start_time:
+        type: string
+    type: object
+host: localhost:8080
+info:
+  contact: {}
+  description: A concurrent data processing pipeline with REST API for job management.
+  title: Data Processing Pipeline API
+  version: "1.0"
+paths:
+  /api/v1/pipelines:
+    get:
+      description: Returns all jobs with their current status and metadata.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/models.Job'
+            type: array
+      summary: List all pipeline jobs
+      tags:
+      - pipelines
+    post:
+      consumes:
+      - application/json
+      description: Accepts a job spec (sources, transformation rules, export targets,
+        worker counts), creates a job, and starts the pipeline in the background.
+      parameters:
+      - description: Job specification
+        in: body
+        name: spec
+        required: true
+        schema:
+          $ref: '#/definitions/models.JobSpec'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/models.Job'
+        "400":
+          description: invalid request body
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "500":
+          description: failed to save job
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Create pipeline job
+      tags:
+      - pipelines
+  /api/v1/pipelines/{id}:
+    delete:
+      description: Removes the job from the in-memory store and SQLite database along
+        with its cancel function.
+      parameters:
+      - description: Job ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: No Content
+        "500":
+          description: failed to delete job
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Delete pipeline job
+      tags:
+      - pipelines
+    get:
+      description: Returns the full job object including spec, status, and timestamps.
+      parameters:
+      - description: Job ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.Job'
+        "404":
+          description: job not found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Get pipeline job
+      tags:
+      - pipelines
+  /api/v1/pipelines/{id}/cancel:
+    patch:
+      description: Calls the job's context cancel function, which propagates ctx.Done()
+        to all pipeline goroutines and stops processing gracefully.
+      parameters:
+      - description: Job ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: job not found or already finished
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Cancel pipeline job
+      tags:
+      - pipelines
+  /api/v1/pipelines/{id}/errors:
+    get:
+      description: Returns a list of records that failed validation or transformation,
+        with stage name, error message, raw record, and timestamp.
+      parameters:
+      - description: Job ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/models.PipelineError'
+            type: array
+        "500":
+          description: failed to fetch errors
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Get pipeline errors
+      tags:
+      - pipelines
+  /api/v1/pipelines/{id}/progress:
+    get:
+      description: Returns processed count, error count, percent complete, records/sec
+        rate, and stage latencies.
+      parameters:
+      - description: Job ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.Metrics'
+        "404":
+          description: job not found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Get pipeline progress
+      tags:
+      - pipelines
+  /api/v1/pipelines/{id}/results:
+    get:
+      description: Returns a link or confirmation that results were saved to the configured
+        export targets (DB, CSV, JSON).
+      parameters:
+      - description: Job ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: job not found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "409":
+          description: job not completed yet
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Get pipeline results
+      tags:
+      - pipelines
+swagger: "2.0"

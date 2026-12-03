@@ -16,6 +16,7 @@ type Exporter struct {
 	db *sql.DB
 }
 
+// NewExporter creates an Exporter backed by the given SQLite database.
 func NewExporter(db *sql.DB) *Exporter {
 	return &Exporter{db: db}
 }

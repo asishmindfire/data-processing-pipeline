@@ -7,12 +7,16 @@ import (
 	"github.com/asishmindfire/data-processing-pipeline/internal/models"
 )
 
+// ErrorStore is an append-only log of pipeline errors grouped by job ID.
+// Errors are immutable once written — they are never edited or deleted.
+// In-memory map provides fast lookups; SQLite persists errors across restarts.
 type ErrorStore struct {
 	mu     sync.RWMutex
 	errors map[string][]*models.PipelineError // jobID → list of errors
 	db     *sql.DB
 }
 
+// NewErrorStore creates an ErrorStore backed by the given SQLite database.
 func NewErrorStore(db *sql.DB) *ErrorStore {
 	return &ErrorStore{
 		errors: make(map[string][]*models.PipelineError),

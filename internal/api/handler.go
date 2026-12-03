@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	// "log"
 	"net/http"
 	"sync"
 	"time"
@@ -31,13 +32,26 @@ func NewHandler(jobStore *store.JobStore, errorStore *store.ErrorStore, engine *
 	}
 }
 
-// POST /api/v1/pipelines
+// CreatePipeline creates a new pipeline job.
+// @Summary      Create pipeline job
+// @Description  Accepts a job spec (sources, transformation rules, export targets, worker counts), creates a job, and starts the pipeline in the background.
+// @Tags         pipelines
+// @Accept       json
+// @Produce      json
+// @Param        spec  body      models.JobSpec  true  "Job specification"
+// @Success      201   {object}  models.Job
+// @Failure      400   {object}  map[string]string  "invalid request body"
+// @Failure      500   {object}  map[string]string  "failed to save job"
+// @Router       /api/v1/pipelines [post]
 func (h *Handler) CreatePipeline(w http.ResponseWriter, r *http.Request) {
 	var spec models.JobSpec
 	if err := json.NewDecoder(r.Body).Decode(&spec); err != nil {
 		http.Error(w, `{"error":"invalid request body"}`, http.StatusBadRequest)
 		return
 	}
+	// fmt.Println(`===>`, spec)
+	// b, _ := json.MarshalIndent(spec, "", "  ")
+	// log.Println("===> spec:\n" + string(b))
 
 	// set default worker counts if not provided
 	if spec.ValidationWorkers == 0 {
@@ -73,13 +87,27 @@ func (h *Handler) CreatePipeline(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(job)
 }
 
-// GET /api/v1/pipelines
+// ListPipelines returns all pipeline jobs.
+// @Summary      List all pipeline jobs
+// @Description  Returns all jobs with their current status and metadata.
+// @Tags         pipelines
+// @Produce      json
+// @Success      200  {array}  models.Job
+// @Router       /api/v1/pipelines [get]
 func (h *Handler) ListPipelines(w http.ResponseWriter, r *http.Request) {
 	jobs := h.jobStore.List()
 	json.NewEncoder(w).Encode(jobs)
 }
 
-// GET /api/v1/pipelines/:id
+// GetPipeline returns full details of a single pipeline job.
+// @Summary      Get pipeline job
+// @Description  Returns the full job object including spec, status, and timestamps.
+// @Tags         pipelines
+// @Produce      json
+// @Param        id   path      string  true  "Job ID"
+// @Success      200  {object}  models.Job
+// @Failure      404  {object}  map[string]string  "job not found"
+// @Router       /api/v1/pipelines/{id} [get]
 func (h *Handler) GetPipeline(w http.ResponseWriter, r *http.Request) {
 	job, ok := h.getJobByID(w, r)
 	if !ok {
@@ -88,7 +116,15 @@ func (h *Handler) GetPipeline(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(job)
 }
 
-// GET /api/v1/pipelines/:id/progress
+// GetProgress returns live metrics for a running pipeline job.
+// @Summary      Get pipeline progress
+// @Description  Returns processed count, error count, percent complete, records/sec rate, and stage latencies.
+// @Tags         pipelines
+// @Produce      json
+// @Param        id   path      string  true  "Job ID"
+// @Success      200  {object}  models.Metrics
+// @Failure      404  {object}  map[string]string  "job not found"
+// @Router       /api/v1/pipelines/{id}/progress [get]
 func (h *Handler) GetProgress(w http.ResponseWriter, r *http.Request) {
 	job, ok := h.getJobByID(w, r)
 	if !ok {
@@ -101,7 +137,16 @@ func (h *Handler) GetProgress(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(job.Metrics)
 }
 
-// GET /api/v1/pipelines/:id/results
+// GetResults returns the aggregation results for a completed pipeline job.
+// @Summary      Get pipeline results
+// @Description  Returns a link or confirmation that results were saved to the configured export targets (DB, CSV, JSON).
+// @Tags         pipelines
+// @Produce      json
+// @Param        id   path      string  true  "Job ID"
+// @Success      200  {object}  map[string]string
+// @Failure      404  {object}  map[string]string  "job not found"
+// @Failure      409  {object}  map[string]string  "job not completed yet"
+// @Router       /api/v1/pipelines/{id}/results [get]
 func (h *Handler) GetResults(w http.ResponseWriter, r *http.Request) {
 	job, ok := h.getJobByID(w, r)
 	if !ok {
@@ -117,7 +162,15 @@ func (h *Handler) GetResults(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// GET /api/v1/pipelines/:id/errors
+// GetErrors returns all failed records for a pipeline job.
+// @Summary      Get pipeline errors
+// @Description  Returns a list of records that failed validation or transformation, with stage name, error message, raw record, and timestamp.
+// @Tags         pipelines
+// @Produce      json
+// @Param        id   path      string  true  "Job ID"
+// @Success      200  {array}   models.PipelineError
+// @Failure      500  {object}  map[string]string  "failed to fetch errors"
+// @Router       /api/v1/pipelines/{id}/errors [get]
 func (h *Handler) GetErrors(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id := vars["id"]
@@ -130,7 +183,15 @@ func (h *Handler) GetErrors(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(errors)
 }
 
-// PATCH /api/v1/pipelines/:id/cancel
+// CancelPipeline cancels a running pipeline job.
+// @Summary      Cancel pipeline job
+// @Description  Calls the job's context cancel function, which propagates ctx.Done() to all pipeline goroutines and stops processing gracefully.
+// @Tags         pipelines
+// @Produce      json
+// @Param        id   path      string  true  "Job ID"
+// @Success      200  {object}  map[string]string
+// @Failure      404  {object}  map[string]string  "job not found or already finished"
+// @Router       /api/v1/pipelines/{id}/cancel [patch]
 func (h *Handler) CancelPipeline(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id := vars["id"]
@@ -152,7 +213,15 @@ func (h *Handler) CancelPipeline(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// DELETE /api/v1/pipelines/:id
+// DeletePipeline deletes a pipeline job and all its artifacts.
+// @Summary      Delete pipeline job
+// @Description  Removes the job from the in-memory store and SQLite database along with its cancel function.
+// @Tags         pipelines
+// @Produce      json
+// @Param        id   path  string  true  "Job ID"
+// @Success      204  "No Content"
+// @Failure      500  {object}  map[string]string  "failed to delete job"
+// @Router       /api/v1/pipelines/{id} [delete]
 func (h *Handler) DeletePipeline(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id := vars["id"]

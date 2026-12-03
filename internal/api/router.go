@@ -2,6 +2,8 @@ package api
 
 import "github.com/gorilla/mux"
 
+// NewRouter registers all API routes under /api/v1 and applies
+// logging, panic recovery, and JSON content-type middleware globally.
 func NewRouter(h *Handler) *mux.Router {
 	r := mux.NewRouter()
 

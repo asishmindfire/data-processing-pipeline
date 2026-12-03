@@ -7,16 +7,20 @@ import (
 	"sync"
 	"time"
 
-	_ "github.com/mattn/go-sqlite3"
 	"github.com/asishmindfire/data-processing-pipeline/internal/models"
 )
 
+// JobStore is a write-through cache for pipeline jobs.
+// Reads are served from an in-memory map for O(1) access.
+// Every write is persisted to SQLite for durability across restarts.
+// Concurrent access is protected by a sync.RWMutex.
 type JobStore struct {
 	mu   sync.RWMutex           // protects the in-memory map
 	jobs map[string]*models.Job // in-memory cache
 	db   *sql.DB                // SQLite connection
 }
 
+// NewJobStore creates a JobStore backed by the given SQLite database.
 func NewJobStore(db *sql.DB) *JobStore {
 	return &JobStore{
 		jobs: make(map[string]*models.Job),

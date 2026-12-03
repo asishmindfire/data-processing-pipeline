@@ -27,6 +27,7 @@ type partialAgg struct {
 	GroupBy map[string]int64
 }
 
+// newPartialAgg initialises a partialAgg with empty maps ready for accumulation.
 func newPartialAgg() *partialAgg {
 	return &partialAgg{
 		Sum:     make(map[string]float64),

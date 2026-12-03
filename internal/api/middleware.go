@@ -1,3 +1,5 @@
+// Package api provides the HTTP handlers, router, and middleware
+// for the data processing pipeline REST API.
 package api
 
 import (

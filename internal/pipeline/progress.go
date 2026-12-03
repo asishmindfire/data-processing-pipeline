@@ -14,7 +14,9 @@ type ProgressEvent struct {
 	Timestamp time.Time
 }
 
-// ProgressTracker holds live metrics for a running job
+// ProgressTracker holds live metrics for a running job.
+// processed and errors are updated atomically to allow concurrent writes
+// from multiple worker goroutines without mutex overhead.
 type ProgressTracker struct {
 	processed  atomic.Int64
 	errors     atomic.Int64
@@ -24,6 +26,8 @@ type ProgressTracker struct {
 	latencies  map[string]time.Time // stage → start time
 }
 
+// NewProgressTracker creates a ProgressTracker that updates the given Metrics pointer.
+// totalCount is the expected total number of records (used for percent complete).
 func NewProgressTracker(totalCount int64, metrics *models.Metrics) *ProgressTracker {
 	return &ProgressTracker{
 		totalCount: totalCount,
@@ -57,15 +61,15 @@ func RunProgressTracker(
 			case "stage_end":
 				start, ok := tracker.latencies[event.Stage]
 				if ok {
-					duration := event.Timestamp.Sub(start)
+					durationMs := event.Timestamp.Sub(start).Milliseconds()
 					endTime := event.Timestamp
 					tracker.metrics.StageLatencies = append(
 						tracker.metrics.StageLatencies,
 						models.StageLatency{
-							Stage:     event.Stage,
-							StartTime: start,
-							EndTime:   &endTime,
-							Duration:  duration,
+							Stage:      event.Stage,
+							StartTime:  start,
+							EndTime:    &endTime,
+							DurationMs: durationMs,
 						},
 					)
 				}

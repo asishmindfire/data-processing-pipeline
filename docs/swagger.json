@@ -1,0 +1,534 @@
+{
+    "swagger": "2.0",
+    "info": {
+        "description": "A concurrent data processing pipeline with REST API for job management.",
+        "title": "Data Processing Pipeline API",
+        "contact": {},
+        "version": "1.0"
+    },
+    "host": "localhost:8080",
+    "basePath": "/",
+    "paths": {
+        "/api/v1/pipelines": {
+            "get": {
+                "description": "Returns all jobs with their current status and metadata.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "pipelines"
+                ],
+                "summary": "List all pipeline jobs",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/models.Job"
+                            }
+                        }
+                    }
+                }
+            },
+            "post": {
+                "description": "Accepts a job spec (sources, transformation rules, export targets, worker counts), creates a job, and starts the pipeline in the background.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "pipelines"
+                ],
+                "summary": "Create pipeline job",
+                "parameters": [
+                    {
+                        "description": "Job specification",
+                        "name": "spec",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/models.JobSpec"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Created",
+                        "schema": {
+                            "$ref": "#/definitions/models.Job"
+                        }
+                    },
+                    "400": {
+                        "description": "invalid request body",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "failed to save job",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/pipelines/{id}": {
+            "get": {
+                "description": "Returns the full job object including spec, status, and timestamps.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "pipelines"
+                ],
+                "summary": "Get pipeline job",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Job ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/models.Job"
+                        }
+                    },
+                    "404": {
+                        "description": "job not found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "description": "Removes the job from the in-memory store and SQLite database along with its cancel function.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "pipelines"
+                ],
+                "summary": "Delete pipeline job",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Job ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "500": {
+                        "description": "failed to delete job",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/pipelines/{id}/cancel": {
+            "patch": {
+                "description": "Calls the job's context cancel function, which propagates ctx.Done() to all pipeline goroutines and stops processing gracefully.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "pipelines"
+                ],
+                "summary": "Cancel pipeline job",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Job ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "job not found or already finished",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/pipelines/{id}/errors": {
+            "get": {
+                "description": "Returns a list of records that failed validation or transformation, with stage name, error message, raw record, and timestamp.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "pipelines"
+                ],
+                "summary": "Get pipeline errors",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Job ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/models.PipelineError"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "failed to fetch errors",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/pipelines/{id}/progress": {
+            "get": {
+                "description": "Returns processed count, error count, percent complete, records/sec rate, and stage latencies.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "pipelines"
+                ],
+                "summary": "Get pipeline progress",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Job ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/models.Metrics"
+                        }
+                    },
+                    "404": {
+                        "description": "job not found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/pipelines/{id}/results": {
+            "get": {
+                "description": "Returns a link or confirmation that results were saved to the configured export targets (DB, CSV, JSON).",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "pipelines"
+                ],
+                "summary": "Get pipeline results",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Job ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "job not found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "job not completed yet",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    },
+    "definitions": {
+        "models.ExportTarget": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "description": "file path or db table name",
+                    "type": "string"
+                },
+                "type": {
+                    "description": "\"db\", \"csv\", \"json\"",
+                    "type": "string"
+                }
+            }
+        },
+        "models.InputSource": {
+            "type": "object",
+            "properties": {
+                "type": {
+                    "description": "\"csv\", \"json\", \"api\"",
+                    "type": "string"
+                },
+                "url": {
+                    "description": "where to fetch data from",
+                    "type": "string"
+                }
+            }
+        },
+        "models.Job": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "end_time": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "metrics": {
+                    "$ref": "#/definitions/models.Metrics"
+                },
+                "progress": {
+                    "type": "number"
+                },
+                "spec": {
+                    "$ref": "#/definitions/models.JobSpec"
+                },
+                "start_time": {
+                    "type": "string"
+                },
+                "status": {
+                    "$ref": "#/definitions/models.JobStatus"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "models.JobSpec": {
+            "type": "object",
+            "properties": {
+                "aggregation_fields": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "export_targets": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/models.ExportTarget"
+                    }
+                },
+                "sources": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/models.InputSource"
+                    }
+                },
+                "transform_workers": {
+                    "type": "integer"
+                },
+                "transformation_rules": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "validation_workers": {
+                    "type": "integer"
+                }
+            }
+        },
+        "models.JobStatus": {
+            "type": "string",
+            "enum": [
+                "pending",
+                "running",
+                "completed",
+                "cancelled",
+                "failed"
+            ],
+            "x-enum-comments": {
+                "StatusCancelled": "stopped by user",
+                "StatusCompleted": "finished successfully",
+                "StatusFailed": "crashed with error",
+                "StatusPending": "created, not started yet",
+                "StatusRunning": "pipeline is active"
+            },
+            "x-enum-descriptions": [
+                "created, not started yet",
+                "pipeline is active",
+                "finished successfully",
+                "stopped by user",
+                "crashed with error"
+            ],
+            "x-enum-varnames": [
+                "StatusPending",
+                "StatusRunning",
+                "StatusCompleted",
+                "StatusCancelled",
+                "StatusFailed"
+            ]
+        },
+        "models.Metrics": {
+            "type": "object",
+            "properties": {
+                "end_time": {
+                    "description": "nil if still running",
+                    "type": "string"
+                },
+                "error_count": {
+                    "description": "total failed records",
+                    "type": "integer"
+                },
+                "percent_complete": {
+                    "description": "0.0 to 100.0",
+                    "type": "number"
+                },
+                "processed_count": {
+                    "description": "total records processed",
+                    "type": "integer"
+                },
+                "records_per_sec": {
+                    "description": "throughput rate",
+                    "type": "number"
+                },
+                "stage_latencies": {
+                    "description": "per-stage timing",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/models.StageLatency"
+                    }
+                },
+                "start_time": {
+                    "type": "string"
+                }
+            }
+        },
+        "models.PipelineError": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "integer"
+                },
+                "job_id": {
+                    "type": "string"
+                },
+                "message": {
+                    "description": "what went wrong",
+                    "type": "string"
+                },
+                "record": {
+                    "description": "the raw record that failed (as JSON string)",
+                    "type": "string"
+                },
+                "stage": {
+                    "description": "\"validation\", \"transformation\", etc.",
+                    "type": "string"
+                },
+                "timestamp": {
+                    "type": "string"
+                }
+            }
+        },
+        "models.StageLatency": {
+            "type": "object",
+            "properties": {
+                "duration_ms": {
+                    "description": "duration in milliseconds",
+                    "type": "integer"
+                },
+                "end_time": {
+                    "description": "nil if stage still running",
+                    "type": "string"
+                },
+                "stage": {
+                    "description": "\"ingestion\", \"validation\", etc.",
+                    "type": "string"
+                },
+                "start_time": {
+                    "type": "string"
+                }
+            }
+        }
+    }
+}
