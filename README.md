@@ -1,6 +1,6 @@
 # Data Processing Pipeline
 
-A concurrent data processing pipeline built in Go. Ingests data from CSV files, JSON files, and HTTP APIs; validates, transforms, and aggregates records; exports results to SQLite and files; and exposes a REST API for job management and observability.
+A concurrent data processing pipeline built in Go. It ingests data from CSV files, JSON files and HTTP APIs; validates, transforms and aggregates the records; exports results to SQLite and files; and exposes a REST API for job management and observability.
 
 ---
 
@@ -8,48 +8,48 @@ A concurrent data processing pipeline built in Go. Ingests data from CSV files, 
 
 ```
 ┌─────────────────────────────────────────────────────┐
-│                    REST API Layer                    │
+│                    REST API Layer                   │
 │   POST /pipelines   GET /pipelines   PATCH /cancel  │
 └──────────────────────────┬──────────────────────────┘
-                           │
+                           │  go engine.Run(ctx, job)   (returns 201 immediately)
               ┌────────────▼────────────┐
               │      Pipeline Engine    │
               │      (engine.go)        │
               └────────────┬────────────┘
                            │
    ┌───────────────────────▼──────────────────────────┐
-   │                 Ingestion Stage                   │
-   │   goroutine/source: CSV | JSON | API              │
-   │   output: recordsCh                               │
+   │                 Ingestion Stage                  │
+   │   1 goroutine per source: CSV | JSON | API       │
+   │   output: recordsCh                              │
    └───────────────────────┬──────────────────────────┘
                            │ recordsCh
    ┌───────────────────────▼──────────────────────────┐
-   │               Validation Stage                    │
-   │   N worker goroutines (fan-out)                   │
-   │   valid → validatedCh   invalid → errorCh         │
+   │               Validation Stage                   │
+   │   N worker goroutines (fan-out)                  │
+   │   valid → validatedCh   invalid → errorCh        │
    └───────────────────────┬──────────────────────────┘
                            │ validatedCh
    ┌───────────────────────▼──────────────────────────┐
-   │             Transformation Stage                  │
-   │   M worker goroutines (fan-out)                   │
-   │   output: transformedCh                           │
+   │             Transformation Stage                 │
+   │   M worker goroutines (fan-out)                  │
+   │   output: transformedCh                          │
    └───────────────────────┬──────────────────────────┘
                            │ transformedCh
    ┌───────────────────────▼──────────────────────────┐
-   │               Aggregation Stage                   │
-   │   Parallel partial agg → merge (fan-in)           │
-   │   count, sum, avg, min, max, group-by             │
-   │   output: resultCh                                │
+   │               Aggregation Stage                  │
+   │   parallel partial aggregation → merge (fan-in)  │
+   │   count, sum, avg, min, max, group-by            │
+   │   output: resultCh                               │
    └───────────────────────┬──────────────────────────┘
                            │ resultCh
    ┌───────────────────────▼──────────────────────────┐
-   │                 Export Stage                      │
-   │   Write to SQLite DB + CSV file + JSON file       │
-   └───────────────────────────────────────────────────┘
+   │                 Export Stage                     │
+   │   SQLite (job_results) + CSV file + JSON file    │
+   └──────────────────────────────────────────────────┘
 
-   Side Channels (run throughout):
+   Side channels (run for the whole job):
    errorCh    ──► Error Collector  ──► ErrorStore (memory + SQLite)
-   progressCh ──► Progress Tracker ──► Job.Metrics (atomic updates)
+   progressCh ──► Progress Tracker ──► JobStore.SetMetrics (snapshots)
 ```
 
 ---
@@ -57,14 +57,8 @@ A concurrent data processing pipeline built in Go. Ingests data from CSV files, 
 ## Prerequisites
 
 - **Go 1.22+** — [Download](https://golang.org/dl/)
-- **GCC** (for SQLite CGO driver) — Install via [TDM-GCC](https://jmeubank.github.io/tdm-gcc/) on Windows
-- **Git**
 
-Verify your setup:
-```bash
-go version    # should print go1.22 or higher
-gcc --version # should print gcc version
-```
+No C compiler is needed: SQLite uses the pure-Go driver `modernc.org/sqlite`.
 
 ---
 
@@ -73,17 +67,18 @@ gcc --version # should print gcc version
 ```
 data-processing-pipeline/
 ├── cmd/server/           # Entry point (main.go)
+├── docs/                 # Generated Swagger/OpenAPI files (swag init)
 ├── internal/
 │   ├── api/              # REST handlers, router, middleware
-│   ├── pipeline/         # 5 stages + engine + progress + errors
-│   ├── models/           # Job, Record, Metrics structs
+│   ├── pipeline/         # 5 stages + engine + progress + error collector
+│   ├── models/           # Job, JobSpec, Record, Metrics, AggregationResult
 │   ├── store/            # Job and error storage (memory + SQLite)
 │   └── config/           # Env var loader
-├── migrations/           # SQL schema
-├── testdata/             # Sample CSV and JSON files
+├── migrations/           # SQL schema (applied automatically at startup)
+├── testdata/             # Sample CSV and JSON input files
 ├── tests/
 │   ├── unit/             # Unit tests per stage
-│   └── integration/      # Full pipeline end-to-end test
+│   └── integration/      # End-to-end pipeline + HTTP API tests
 ├── .env.example          # Environment variable template
 └── go.mod
 ```
@@ -92,237 +87,273 @@ data-processing-pipeline/
 
 ## Build & Run
 
-**1. Clone and install dependencies**
 ```bash
 git clone https://github.com/asishmindfire/data-processing-pipeline
 cd data-processing-pipeline
-go mod tidy
-```
-
-**2. Set up environment**
-```bash
-cp .env.example .env
-# edit .env if needed — defaults work out of the box
-```
-
-**3. Run the server**
-```bash
+go mod download
+cp .env.example .env        # optional, defaults work out of the box
 go run ./cmd/server
 ```
 
-Server starts at `http://localhost:8080`
+The server starts at `http://localhost:8080`:
 
-**4. Build binary**
+| URL | What |
+|---|---|
+| `http://localhost:8080/swagger/index.html` | Swagger UI (try every endpoint in the browser) |
+| `http://localhost:8080/api/v1/pipelines` | REST API |
+| `http://localhost:8080/testdata/sample.csv` | Sample input files, served by the app itself |
+
+Because sources are read over HTTP, the bundled sample files are served at `/testdata/...`, so you can use them as source URLs without running a separate file server.
+
+Build a binary:
 ```bash
 go build -o bin/pipeline ./cmd/server
 ./bin/pipeline
 ```
 
+Regenerate Swagger docs after changing handler annotations:
+```bash
+go install github.com/swaggo/swag/cmd/swag@latest
+swag init -g cmd/server/main.go
+```
+
+---
+
+## Job Specification (request body of `POST /api/v1/pipelines`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `sources` | array of `{type, url}` | yes | `type` is `csv`, `json` or `api`. Each source is read by its own goroutine. |
+| `export_targets` | array of `{type, path}` | no | `type` is `db`, `csv` or `json`. `path` is required for `csv`/`json`; missing folders are created. |
+| `transformation_rules` | object `{"old": "new"}` | no | Field renames, applied after keys are lowercased. Default: `{"salary": "annual_income"}`. |
+| `aggregation_fields` | array of strings | no | Numeric fields to aggregate. Default: every numeric field. |
+| `group_by` | string | no | Field whose values are counted in `result.group_by`. |
+| `validation_workers` | int | no | Validation worker pool size. Default: `VALIDATION_WORKERS` (5). |
+| `transform_workers` | int | no | Transformation/aggregation worker pool size. Default: `TRANSFORM_WORKERS` (5). |
+| `timeout_seconds` | int | no | Job is stopped and marked `failed` after this. Default: `JOB_TIMEOUT_SECONDS` (300). |
+
+Invalid specs (no sources, unknown types, missing paths, negative numbers) are rejected with `400` before a job is created.
+
+### Processing rules
+
+**Validation** (records that fail go to `/errors` and are not processed further):
+
+| Record shape | Rules |
+|---|---|
+| Has any of `name`, `age`, `salary`, `date` (people data) | `id` and `name` required and non-empty; `age` integer 0–150; `salary` numeric; `date` is `YYYY-MM-DD` |
+| Has `Index` + `Height(Inches)` (hw_200.csv) | `Index`, `Height(Inches)`, `Weight(Pounds)` numeric |
+| Anything else (e.g. API responses) | must not be empty |
+
+**Transformation**: trim values, lowercase keys, convert numbers to `float64` and `YYYY-MM-DD` to dates, add `name_upper`, apply the rename rules.
+
+**Ingestion details**: CSV headers are cleaned of stray quotes and spaces; nested JSON objects are flattened to dotted keys (`current_weather.temperature`); non-2xx HTTP responses are reported as errors.
+
 ---
 
 ## API Endpoints
 
+The examples below are real responses from the bundled `testdata` files.
+
 ### POST /api/v1/pipelines — Create a pipeline job
 
-**Request:**
 ```bash
 curl -X POST http://localhost:8080/api/v1/pipelines \
   -H "Content-Type: application/json" \
   -d '{
     "sources": [
-      { "type": "csv",  "url": "https://people.sc.fsu.edu/~jburkardt/data/csv/hw_200.csv" },
-      { "type": "json", "url": "https://jsonplaceholder.typicode.com/users" }
+      { "type": "csv",  "url": "http://localhost:8080/testdata/sample.csv" },
+      { "type": "json", "url": "http://localhost:8080/testdata/sample.json" }
     ],
-    "transformation_rules": {},
-    "aggregation_fields": ["salary", "age"],
+    "aggregation_fields": ["age", "annual_income"],
     "export_targets": [
       { "type": "db",   "path": "" },
       { "type": "csv",  "path": "./output/results.csv" },
       { "type": "json", "path": "./output/results.json" }
     ],
-    "validation_workers": 5,
-    "transform_workers": 5
+    "validation_workers": 3,
+    "transform_workers": 3
   }'
 ```
 
-**Response `201 Created`:**
+**Response `201 Created`** (the job runs in the background):
 ```json
 {
-  "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+  "id": "8c6b30dc-ddad-4d4f-99f8-ba1ea2490e56",
+  "spec": {
+    "sources": [ ... ],
+    "transformation_rules": null,
+    "aggregation_fields": ["age", "annual_income"],
+    "group_by": "",
+    "export_targets": [ ... ],
+    "validation_workers": 3,
+    "transform_workers": 3,
+    "timeout_seconds": 0
+  },
   "status": "pending",
-  "spec": { "..." : "..." },
   "metrics": null,
-  "created_at": "2026-12-02T10:00:00Z",
-  "updated_at": "2026-12-02T10:00:00Z"
+  "start_time": null,
+  "end_time": null,
+  "created_at": "2026-12-08T22:15:48.624+05:30",
+  "updated_at": "2026-12-08T22:15:48.624+05:30"
 }
+```
+
+**Response `400 Bad Request`:**
+```json
+{ "error": "sources[0].type \"xml\" is invalid: use csv, json or api" }
 ```
 
 ---
 
-### GET /api/v1/pipelines — List all jobs
+### GET /api/v1/pipelines — List all jobs (newest first)
 
 ```bash
 curl http://localhost:8080/api/v1/pipelines
 ```
-
-**Response `200 OK`:**
-```json
-[
-  {
-    "id": "a1b2c3d4-...",
-    "status": "completed",
-    "created_at": "2026-12-02T10:00:00Z"
-  },
-  {
-    "id": "b2c3d4e5-...",
-    "status": "running",
-    "created_at": "2026-12-02T10:05:00Z"
-  }
-]
-```
+Returns an array of job objects (same shape as below).
 
 ---
 
 ### GET /api/v1/pipelines/:id — Get job details
 
-```bash
-curl http://localhost:8080/api/v1/pipelines/a1b2c3d4-e5f6-7890-abcd-ef1234567890
-```
-
-**Response `200 OK`:**
-```json
-{
-  "id": "a1b2c3d4-...",
-  "status": "completed",
-  "spec": {
-    "sources": [{ "type": "csv", "url": "..." }],
-    "validation_workers": 5,
-    "transform_workers": 5
-  },
-  "start_time": "2026-12-02T10:00:00Z",
-  "end_time": "2026-12-02T10:00:45Z"
-}
-```
+Returns the full job: `spec`, `status`, `metrics`, `result`, `start_time`, `end_time`. `status` is one of `pending`, `running`, `completed`, `cancelled`, `failed`.
 
 ---
 
 ### GET /api/v1/pipelines/:id/progress — Get live metrics
 
 ```bash
-curl http://localhost:8080/api/v1/pipelines/a1b2c3d4-.../progress
+curl http://localhost:8080/api/v1/pipelines/<id>/progress
 ```
 
 **Response `200 OK`:**
 ```json
 {
-  "processed_count": 3200,
-  "error_count": 12,
-  "percent_complete": 71.1,
-  "records_per_sec": 284.5,
-  "start_time": "2026-12-02T10:00:00Z",
-  "end_time": null,
+  "job_id": "8c6b30dc-ddad-4d4f-99f8-ba1ea2490e56",
+  "status": "completed",
+  "ingested_count": 150,
+  "processed_count": 145,
+  "error_count": 5,
+  "pending_count": 0,
+  "percent_complete": 100,
+  "records_per_sec": 2134.35,
   "stage_latencies": [
-    { "stage": "ingestion",      "duration_ms": 1200000000 },
-    { "stage": "validation",     "duration_ms": 2300000000 },
-    { "stage": "transformation", "duration_ms": 1800000000 }
-  ]
+    { "stage": "ingestion",      "start_time": "...", "end_time": "...", "duration_ms": 44 },
+    { "stage": "validation",     "start_time": "...", "end_time": "...", "duration_ms": 44 },
+    { "stage": "transformation", "start_time": "...", "end_time": "...", "duration_ms": 44 },
+    { "stage": "aggregation",    "start_time": "...", "end_time": "...", "duration_ms": 44 },
+    { "stage": "export",         "start_time": "...", "end_time": "...", "duration_ms": 16 }
+  ],
+  "start_time": "2026-12-08T22:15:48.645+05:30",
+  "end_time": "2026-12-08T22:15:48.748+05:30"
 }
 ```
+
+- `pending_count = ingested - processed - errors`.
+- While sources are still streaming the total is unknown, so `percent_complete` is the share of records seen so far that have left the pipeline; it is 100 once the job completes.
+- The first four stages run **at the same time** (records stream through them), so each one ends when the input runs out and their durations are similar. Export starts only after aggregation has the final result.
 
 ---
 
 ### GET /api/v1/pipelines/:id/results — Get aggregation results
 
-```bash
-curl http://localhost:8080/api/v1/pipelines/a1b2c3d4-.../results
-```
-
 **Response `200 OK`:**
 ```json
 {
-  "job_id": "a1b2c3d4-...",
-  "message": "results saved to export targets configured in job spec"
+  "job_id": "8c6b30dc-ddad-4d4f-99f8-ba1ea2490e56",
+  "status": "completed",
+  "result": {
+    "count": 145,
+    "sum": { "age": 5062, "annual_income": 9788000 },
+    "avg": { "age": 34.91034482758621, "annual_income": 67503.44827586207 },
+    "min": { "age": 22, "annual_income": 36000 },
+    "max": { "age": 56, "annual_income": 120000 },
+    "group_by": {}
+  },
+  "export_targets": [ { "type": "db", "path": "" } ]
 }
+```
+
+**Response `409 Conflict`** while the job is not completed:
+```json
+{ "error": "job is running, results are available once it is completed" }
 ```
 
 ---
 
 ### GET /api/v1/pipelines/:id/errors — Get failed records
 
-```bash
-curl http://localhost:8080/api/v1/pipelines/a1b2c3d4-.../errors
-```
-
-**Response `200 OK`:**
+**Response `200 OK`** (the 5 invalid rows in `sample.csv`):
 ```json
 [
-  {
-    "job_id": "a1b2c3d4-...",
-    "stage": "validation",
-    "message": "missing required field: name",
-    "record": "map[age:25 id:96 salary:50000]",
-    "timestamp": "2026-12-02T10:00:12Z"
-  },
-  {
-    "job_id": "a1b2c3d4-...",
-    "stage": "validation",
-    "message": "field 'age' must be numeric, got: abc",
-    "record": "map[age:abc id:97 name:Bad Record]",
-    "timestamp": "2026-12-02T10:00:12Z"
-  }
+  { "job_id": "...", "stage": "validation", "message": "field 'age' out of range (0-150): 900",
+    "record": "map[age:900 date:2024-02-22 id:77 name:Yoda Master salary:0]", "timestamp": "..." },
+  { "job_id": "...", "stage": "validation", "message": "missing required field: name",
+    "record": "map[age:25 date:2024-05-28 id:96 name: salary:50000]", "timestamp": "..." },
+  { "job_id": "...", "stage": "validation", "message": "field 'age' must be numeric, got: abc", ... },
+  { "job_id": "...", "stage": "validation", "message": "field 'age' out of range (0-150): -10", ... },
+  { "job_id": "...", "stage": "validation", "message": "field 'date' invalid format, expected YYYY-MM-DD: 15-06-2024", ... }
 ]
 ```
+Stage-level problems (unreachable source, failed export, timeout) appear here too, with `stage` set to `ingestion`, `export` or `engine`.
 
 ---
 
 ### PATCH /api/v1/pipelines/:id/cancel — Cancel a running job
 
-```bash
-curl -X PATCH http://localhost:8080/api/v1/pipelines/a1b2c3d4-.../cancel
-```
-
 **Response `200 OK`:**
 ```json
-{
-  "job_id": "a1b2c3d4-...",
-  "message": "cancellation requested"
-}
+{ "job_id": "...", "message": "cancellation requested" }
 ```
+All goroutines stop and the status becomes `cancelled` (nothing is exported). Cancelling a job that already finished returns `409 Conflict`.
 
 ---
 
 ### DELETE /api/v1/pipelines/:id — Delete a job
 
-```bash
-curl -X DELETE http://localhost:8080/api/v1/pipelines/a1b2c3d4-...
-```
+**Response `204 No Content`.** Cancels the job if it is running, and removes it plus its errors and stored results from memory and SQLite. Exported files stay on disk.
 
-**Response `204 No Content`**
+---
+
+## More example jobs
+
+**hw_200.csv** (height/weight of 200 people), with renaming rules:
+```json
+{
+  "sources": [ { "type": "csv", "url": "https://people.sc.fsu.edu/~jburkardt/data/csv/hw_200.csv" } ],
+  "transformation_rules": { "Height(Inches)": "height_in", "Weight(Pounds)": "weight_lb" },
+  "export_targets": [ { "type": "json", "path": "./output/hw.json" } ]
+}
+```
+Result: 200 processed, 0 errors, `avg.height_in = 67.95`, `avg.weight_lb = 127.22`.
+
+**External API** with group-by:
+```json
+{
+  "sources": [ { "type": "api", "url": "https://jsonplaceholder.typicode.com/posts" } ],
+  "aggregation_fields": ["id"],
+  "group_by": "userid",
+  "export_targets": [ { "type": "db", "path": "" } ]
+}
+```
+Result: 100 posts, `group_by = {"1": 10, "2": 10, ... "10": 10}`.
 
 ---
 
 ## Running Tests
 
-**Unit tests:**
 ```bash
-go test ./tests/unit/... -v
+go test ./tests/unit/... -v          # unit tests: ingestion, validation, transformation, aggregation, spec validation
+go test ./tests/integration/... -v   # end-to-end: full pipeline, cancellation, timeout, HTTP API flow
+go test ./... -v                     # everything
 ```
 
-**Integration tests:**
-```bash
-go test ./tests/integration/... -v
-```
+Integration tests serve the `testdata` files from an in-process HTTP server and use an in-memory SQLite database, so they need no network access.
 
-**All tests:**
+Coverage:
 ```bash
-go test ./... -v
-```
-
-**With coverage report:**
-```bash
-go test ./internal/pipeline/... -coverprofile=coverage.out
+go test ./tests/... -coverpkg=./internal/... -coverprofile=coverage.out
 go tool cover -func=coverage.out
-go tool cover -html=coverage.out   # opens visual report in browser
 ```
 
 ---
@@ -335,9 +366,9 @@ Copy `.env.example` to `.env` and adjust as needed:
 |---|---|---|
 | `PORT` | `8080` | HTTP server port |
 | `DB_PATH` | `./pipeline.db` | SQLite database file path |
-| `VALIDATION_WORKERS` | `5` | Validation stage worker pool size |
-| `TRANSFORM_WORKERS` | `5` | Transformation stage worker pool size |
-| `JOB_TIMEOUT_SECONDS` | `300` | Max job duration before timeout |
+| `VALIDATION_WORKERS` | `5` | Default validation worker pool size |
+| `TRANSFORM_WORKERS` | `5` | Default transformation/aggregation worker pool size |
+| `JOB_TIMEOUT_SECONDS` | `300` | Default max job duration (`0` = no timeout) |
 
 ---
 
@@ -346,14 +377,16 @@ Copy `.env.example` to `.env` and adjust as needed:
 | Stage | Goroutines | Channels |
 |---|---|---|
 | Ingestion | 1 per source (fan-out) | → `recordsCh` |
-| Validation | N workers (configurable) | `recordsCh` → `validatedCh`, `errorCh` |
-| Transformation | M workers (configurable) | `validatedCh` → `transformedCh` |
-| Aggregation | Workers + merge (fan-in) | `transformedCh` → `resultCh` |
-| Export | 1 writer | `resultCh` → DB/file |
+| Validation | N workers | `recordsCh` → `validatedCh`, `errorCh`, `progressCh` |
+| Transformation | M workers | `validatedCh` → `transformedCh`, `progressCh` |
+| Aggregation | M workers + merge (fan-in) | `transformedCh` → `resultCh` |
+| Export | 1 | `resultCh` → DB / files |
 | Error Collector | 1 | `errorCh` → ErrorStore |
-| Progress Tracker | 1 | `progressCh` → Job.Metrics |
+| Progress Tracker | 1 | `progressCh` → JobStore metrics snapshot |
 
-Cancellation propagates via `context.Context` — calling `PATCH /cancel` triggers `ctx.Done()` in every goroutine simultaneously.
+**Shutdown and cancellation.** Every stage closes its output channel when it returns, so the next stage always finishes too. Every channel send also selects on `ctx.Done()`, so no goroutine can block forever after a cancel. The engine waits for all stages (`sync.WaitGroup`) before closing `errorCh` and `progressCh`, then waits for the collector and tracker to drain. `PATCH /cancel` and timeouts both work by cancelling the job's `context.Context`.
+
+**Shared state.** The job store never hands out its internal pointers: reads return copies and writes go through `Update(id, func)` under a mutex. Metrics are owned by the tracker goroutine and published as immutable snapshots, so API reads never race with pipeline writes.
 
 ---
 
@@ -361,9 +394,16 @@ Cancellation propagates via `context.Context` — calling `PATCH /cancel` trigge
 
 | Decision | Choice | Reason |
 |---|---|---|
-| Database | SQLite | Zero config, single file, easy local dev |
-| HTTP Router | `gorilla/mux` | Clean param routing (`/pipelines/:id`) |
+| Database | SQLite (`modernc.org/sqlite`, pure Go) | Zero config, single file, no C compiler needed |
+| HTTP router | `gorilla/mux` | Clean path params (`/pipelines/{id}`) |
+| API docs | Swagger via `swaggo/swag` | Interactive testing in the browser |
 | Worker pools | Configurable per job | Tunable throughput vs resource usage |
-| Error handling | Non-blocking side channel | Errors never stall the pipeline |
+| Error handling | Side channel + error store | Bad records never stall the pipeline |
 | Aggregation | Parallel partial + merge | Correct results, scales with worker count |
-| In-memory + DB | Write-through cache | Fast reads + durability across restarts |
+| Job store | In-memory + SQLite write-through | Fast reads + durability of job metadata |
+
+## Known Limitations
+
+- Aggregation holds all transformed records in memory before splitting them across workers; very large inputs (e.g. multi-GB CSVs) would need streaming aggregation.
+- Jobs are kept in memory; after a restart, past jobs are still in SQLite but are not reloaded into the API.
+- JSON sources are decoded fully before records are emitted (CSV is streamed row by row).

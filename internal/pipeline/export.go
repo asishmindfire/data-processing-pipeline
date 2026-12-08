@@ -4,8 +4,11 @@ import (
 	"database/sql"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"sort"
 	"strconv"
 
 	"github.com/asishmindfire/data-processing-pipeline/internal/models"
@@ -21,8 +24,10 @@ func NewExporter(db *sql.DB) *Exporter {
 	return &Exporter{db: db}
 }
 
-// RunExport writes the aggregation result to all configured export targets
+// RunExport writes the aggregation result to all configured export targets.
+// It tries every target and returns all failures joined together.
 func (e *Exporter) RunExport(jobID string, result *AggregationResult, targets []models.ExportTarget) error {
+	var errs []error
 	for _, target := range targets {
 		var err error
 
@@ -38,10 +43,10 @@ func (e *Exporter) RunExport(jobID string, result *AggregationResult, targets []
 		}
 
 		if err != nil {
-			return fmt.Errorf("export to %s failed: %w", target.Type, err)
+			errs = append(errs, fmt.Errorf("export to %s failed: %w", target.Type, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...) // nil when errs is empty
 }
 
 // exportToDB inserts the aggregation result into SQLite job_results table
@@ -58,48 +63,63 @@ func (e *Exporter) exportToDB(jobID string, result *AggregationResult) error {
 	return err
 }
 
-// exportToCSV writes aggregation result as a flat CSV file
+// createFile creates path, including any missing parent folders.
+func createFile(path string) (*os.File, error) {
+	if dir := filepath.Dir(path); dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, fmt.Errorf("create folder %s: %w", dir, err)
+		}
+	}
+	return os.Create(path)
+}
+
+// sortedKeys returns map keys in alphabetical order, so exported files
+// are stable and easy to compare between runs.
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// exportToCSV writes aggregation result as a flat CSV file:
+// metric,field,value
 func (e *Exporter) exportToCSV(path string, result *AggregationResult) error {
-	file, err := os.Create(path)
+	file, err := createFile(path)
 	if err != nil {
 		return fmt.Errorf("create csv file: %w", err)
 	}
 	defer file.Close()
 
 	writer := csv.NewWriter(file)
-	defer writer.Flush()
 
-	// write header
 	writer.Write([]string{"metric", "field", "value"})
-
-	// write count
 	writer.Write([]string{"count", "total", strconv.FormatInt(result.Count, 10)})
 
-	// write sum, avg, min, max per field
-	for field, val := range result.Sum {
-		writer.Write([]string{"sum", field, strconv.FormatFloat(val, 'f', 2, 64)})
-	}
-	for field, val := range result.Avg {
-		writer.Write([]string{"avg", field, strconv.FormatFloat(val, 'f', 2, 64)})
-	}
-	for field, val := range result.Min {
-		writer.Write([]string{"min", field, strconv.FormatFloat(val, 'f', 2, 64)})
-	}
-	for field, val := range result.Max {
-		writer.Write([]string{"max", field, strconv.FormatFloat(val, 'f', 2, 64)})
+	for _, metric := range []struct {
+		name   string
+		values map[string]float64
+	}{
+		{"sum", result.Sum}, {"avg", result.Avg}, {"min", result.Min}, {"max", result.Max},
+	} {
+		for _, field := range sortedKeys(metric.values) {
+			writer.Write([]string{metric.name, field, strconv.FormatFloat(metric.values[field], 'f', 2, 64)})
+		}
 	}
 
-	// write group_by counts
-	for group, count := range result.GroupBy {
-		writer.Write([]string{"group_by", group, strconv.FormatInt(count, 10)})
+	for _, group := range sortedKeys(result.GroupBy) {
+		writer.Write([]string{"group_by", group, strconv.FormatInt(result.GroupBy[group], 10)})
 	}
 
-	return nil
+	writer.Flush()
+	return writer.Error() // reports any write failure (e.g. disk full)
 }
 
 // exportToJSON writes the full aggregation result as a JSON file
 func (e *Exporter) exportToJSON(path string, result *AggregationResult) error {
-	file, err := os.Create(path)
+	file, err := createFile(path)
 	if err != nil {
 		return fmt.Errorf("create json file: %w", err)
 	}

@@ -17,7 +17,7 @@ const docTemplate = `{
     "paths": {
         "/api/v1/pipelines": {
             "get": {
-                "description": "Returns all jobs with their current status and metadata.",
+                "description": "Returns all jobs (newest first) with their current status and metadata.",
                 "produces": [
                     "application/json"
                 ],
@@ -38,7 +38,7 @@ const docTemplate = `{
                 }
             },
             "post": {
-                "description": "Accepts a job spec (sources, transformation rules, export targets, worker counts), creates a job, and starts the pipeline in the background.",
+                "description": "Accepts a job spec (sources, transformation rules, aggregation config, export targets, worker counts, timeout), creates a job, and starts the pipeline in the background. Returns immediately with status \"pending\".",
                 "consumes": [
                     "application/json"
                 ],
@@ -68,21 +68,15 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "invalid request body",
+                        "description": "invalid request body or spec",
                         "schema": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
+                            "$ref": "#/definitions/api.ErrorResponse"
                         }
                     },
                     "500": {
                         "description": "failed to save job",
                         "schema": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
+                            "$ref": "#/definitions/api.ErrorResponse"
                         }
                     }
                 }
@@ -90,7 +84,7 @@ const docTemplate = `{
         },
         "/api/v1/pipelines/{id}": {
             "get": {
-                "description": "Returns the full job object including spec, status, and timestamps.",
+                "description": "Returns the full job object including spec, status, metrics, result and timestamps.",
                 "produces": [
                     "application/json"
                 ],
@@ -117,16 +111,13 @@ const docTemplate = `{
                     "404": {
                         "description": "job not found",
                         "schema": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
+                            "$ref": "#/definitions/api.ErrorResponse"
                         }
                     }
                 }
             },
             "delete": {
-                "description": "Removes the job from the in-memory store and SQLite database along with its cancel function.",
+                "description": "Cancels the job if it is still running, then removes it, its errors and its stored results from memory and SQLite. Exported files are left on disk.",
                 "produces": [
                     "application/json"
                 ],
@@ -147,13 +138,16 @@ const docTemplate = `{
                     "204": {
                         "description": "No Content"
                     },
+                    "404": {
+                        "description": "job not found",
+                        "schema": {
+                            "$ref": "#/definitions/api.ErrorResponse"
+                        }
+                    },
                     "500": {
                         "description": "failed to delete job",
                         "schema": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
+                            "$ref": "#/definitions/api.ErrorResponse"
                         }
                     }
                 }
@@ -161,7 +155,7 @@ const docTemplate = `{
         },
         "/api/v1/pipelines/{id}/cancel": {
             "patch": {
-                "description": "Calls the job's context cancel function, which propagates ctx.Done() to all pipeline goroutines and stops processing gracefully.",
+                "description": "Calls the job's context cancel function, which closes ctx.Done() in every pipeline goroutine so they stop gracefully. The job status becomes \"cancelled\" shortly after.",
                 "produces": [
                     "application/json"
                 ],
@@ -182,19 +176,19 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
+                            "$ref": "#/definitions/api.MessageResponse"
                         }
                     },
                     "404": {
-                        "description": "job not found or already finished",
+                        "description": "job not found",
                         "schema": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
+                            "$ref": "#/definitions/api.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "job already finished",
+                        "schema": {
+                            "$ref": "#/definitions/api.ErrorResponse"
                         }
                     }
                 }
@@ -202,7 +196,7 @@ const docTemplate = `{
         },
         "/api/v1/pipelines/{id}/errors": {
             "get": {
-                "description": "Returns a list of records that failed validation or transformation, with stage name, error message, raw record, and timestamp.",
+                "description": "Returns records that failed validation plus stage-level errors (ingestion, export, timeout), each with stage name, message, raw record and timestamp.",
                 "produces": [
                     "application/json"
                 ],
@@ -229,13 +223,10 @@ const docTemplate = `{
                             }
                         }
                     },
-                    "500": {
-                        "description": "failed to fetch errors",
+                    "404": {
+                        "description": "job not found",
                         "schema": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
+                            "$ref": "#/definitions/api.ErrorResponse"
                         }
                     }
                 }
@@ -243,7 +234,7 @@ const docTemplate = `{
         },
         "/api/v1/pipelines/{id}/progress": {
             "get": {
-                "description": "Returns processed count, error count, percent complete, records/sec rate, and stage latencies.",
+                "description": "Returns status, ingested/processed/error/pending counts, percent complete, records/sec, stage latencies, start time and (if finished) end time.",
                 "produces": [
                     "application/json"
                 ],
@@ -264,16 +255,13 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/models.Metrics"
+                            "$ref": "#/definitions/api.ProgressResponse"
                         }
                     },
                     "404": {
                         "description": "job not found",
                         "schema": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
+                            "$ref": "#/definitions/api.ErrorResponse"
                         }
                     }
                 }
@@ -281,7 +269,7 @@ const docTemplate = `{
         },
         "/api/v1/pipelines/{id}/results": {
             "get": {
-                "description": "Returns a link or confirmation that results were saved to the configured export targets (DB, CSV, JSON).",
+                "description": "Returns the aggregated result (count, sum, avg, min, max, group_by) and the export targets it was written to.",
                 "produces": [
                     "application/json"
                 ],
@@ -302,28 +290,19 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
+                            "$ref": "#/definitions/api.ResultsResponse"
                         }
                     },
                     "404": {
                         "description": "job not found",
                         "schema": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
+                            "$ref": "#/definitions/api.ErrorResponse"
                         }
                     },
                     "409": {
                         "description": "job not completed yet",
                         "schema": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
+                            "$ref": "#/definitions/api.ErrorResponse"
                         }
                     }
                 }
@@ -331,16 +310,145 @@ const docTemplate = `{
         }
     },
     "definitions": {
+        "api.ErrorResponse": {
+            "type": "object",
+            "properties": {
+                "error": {
+                    "type": "string",
+                    "example": "job not found"
+                }
+            }
+        },
+        "api.MessageResponse": {
+            "type": "object",
+            "properties": {
+                "job_id": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string",
+                    "example": "cancellation requested"
+                }
+            }
+        },
+        "api.ProgressResponse": {
+            "type": "object",
+            "properties": {
+                "end_time": {
+                    "description": "nil while running",
+                    "type": "string"
+                },
+                "error_count": {
+                    "type": "integer"
+                },
+                "ingested_count": {
+                    "type": "integer"
+                },
+                "job_id": {
+                    "type": "string"
+                },
+                "pending_count": {
+                    "type": "integer"
+                },
+                "percent_complete": {
+                    "description": "0.0 to 100.0",
+                    "type": "number"
+                },
+                "processed_count": {
+                    "type": "integer"
+                },
+                "records_per_sec": {
+                    "type": "number"
+                },
+                "stage_latencies": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/models.StageLatency"
+                    }
+                },
+                "start_time": {
+                    "type": "string"
+                },
+                "status": {
+                    "$ref": "#/definitions/models.JobStatus"
+                }
+            }
+        },
+        "api.ResultsResponse": {
+            "type": "object",
+            "properties": {
+                "export_targets": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/models.ExportTarget"
+                    }
+                },
+                "job_id": {
+                    "type": "string"
+                },
+                "result": {
+                    "$ref": "#/definitions/models.AggregationResult"
+                },
+                "status": {
+                    "$ref": "#/definitions/models.JobStatus"
+                }
+            }
+        },
+        "models.AggregationResult": {
+            "type": "object",
+            "properties": {
+                "avg": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "number",
+                        "format": "float64"
+                    }
+                },
+                "count": {
+                    "type": "integer"
+                },
+                "group_by": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "integer",
+                        "format": "int64"
+                    }
+                },
+                "max": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "number",
+                        "format": "float64"
+                    }
+                },
+                "min": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "number",
+                        "format": "float64"
+                    }
+                },
+                "sum": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "number",
+                        "format": "float64"
+                    }
+                }
+            }
+        },
         "models.ExportTarget": {
             "type": "object",
             "properties": {
                 "path": {
-                    "description": "file path or db table name",
-                    "type": "string"
+                    "description": "file path (ignored for \"db\")",
+                    "type": "string",
+                    "example": "result.json"
                 },
                 "type": {
                     "description": "\"db\", \"csv\", \"json\"",
-                    "type": "string"
+                    "type": "string",
+                    "example": "json"
                 }
             }
         },
@@ -349,11 +457,13 @@ const docTemplate = `{
             "properties": {
                 "type": {
                     "description": "\"csv\", \"json\", \"api\"",
-                    "type": "string"
+                    "type": "string",
+                    "example": "csv"
                 },
                 "url": {
                     "description": "where to fetch data from",
-                    "type": "string"
+                    "type": "string",
+                    "example": "http://localhost:9000/sample.csv"
                 }
             }
         },
@@ -372,8 +482,8 @@ const docTemplate = `{
                 "metrics": {
                     "$ref": "#/definitions/models.Metrics"
                 },
-                "progress": {
-                    "type": "number"
+                "result": {
+                    "$ref": "#/definitions/models.AggregationResult"
                 },
                 "spec": {
                     "$ref": "#/definitions/models.JobSpec"
@@ -393,6 +503,7 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "aggregation_fields": {
+                    "description": "AggregationFields limits sum/avg/min/max to these numeric fields.\nWhen empty, every numeric field is aggregated.",
                     "type": "array",
                     "items": {
                         "type": "string"
@@ -404,23 +515,35 @@ const docTemplate = `{
                         "$ref": "#/definitions/models.ExportTarget"
                     }
                 },
+                "group_by": {
+                    "description": "GroupBy is the field whose values are counted in the \"group_by\" result.\nOptional; e.g. \"userid\" counts records per user.",
+                    "type": "string"
+                },
                 "sources": {
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/models.InputSource"
                     }
                 },
+                "timeout_seconds": {
+                    "description": "TimeoutSeconds stops the job if it runs longer than this. 0 = server default.",
+                    "type": "integer",
+                    "example": 60
+                },
                 "transform_workers": {
-                    "type": "integer"
+                    "type": "integer",
+                    "example": 3
                 },
                 "transformation_rules": {
+                    "description": "TransformationRules renames fields: {\"old_field\": \"new_field\"}.\nField names are matched after normalisation (trimmed + lowercased).\nWhen empty, the default rule {\"salary\": \"annual_income\"} is used.",
                     "type": "object",
                     "additionalProperties": {
                         "type": "string"
                     }
                 },
                 "validation_workers": {
-                    "type": "integer"
+                    "type": "integer",
+                    "example": 3
                 }
             }
         },
@@ -436,7 +559,7 @@ const docTemplate = `{
             "x-enum-comments": {
                 "StatusCancelled": "stopped by user",
                 "StatusCompleted": "finished successfully",
-                "StatusFailed": "crashed with error",
+                "StatusFailed": "crashed, timed out, or could not export",
                 "StatusPending": "created, not started yet",
                 "StatusRunning": "pipeline is active"
             },
@@ -445,7 +568,7 @@ const docTemplate = `{
                 "pipeline is active",
                 "finished successfully",
                 "stopped by user",
-                "crashed with error"
+                "crashed, timed out, or could not export"
             ],
             "x-enum-varnames": [
                 "StatusPending",
@@ -459,11 +582,16 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "end_time": {
-                    "description": "nil if still running",
+                    "description": "nil while running",
                     "type": "string"
                 },
                 "error_count": {
-                    "description": "total failed records",
+                    "type": "integer"
+                },
+                "ingested_count": {
+                    "type": "integer"
+                },
+                "pending_count": {
                     "type": "integer"
                 },
                 "percent_complete": {
@@ -471,15 +599,12 @@ const docTemplate = `{
                     "type": "number"
                 },
                 "processed_count": {
-                    "description": "total records processed",
                     "type": "integer"
                 },
                 "records_per_sec": {
-                    "description": "throughput rate",
                     "type": "number"
                 },
                 "stage_latencies": {
-                    "description": "per-stage timing",
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/models.StageLatency"
@@ -504,7 +629,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "record": {
-                    "description": "the raw record that failed (as JSON string)",
+                    "description": "the raw record that failed",
                     "type": "string"
                 },
                 "stage": {

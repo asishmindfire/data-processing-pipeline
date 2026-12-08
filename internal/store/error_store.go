@@ -29,13 +29,17 @@ func (s *ErrorStore) Append(e *models.PipelineError) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.errors[e.JobID] = append(s.errors[e.JobID], e)
-
-	_, err := s.db.Exec(
+	res, err := s.db.Exec(
 		`INSERT INTO job_errors (job_id, stage, message, record, timestamp)
 		 VALUES (?, ?, ?, ?, ?)`,
 		e.JobID, e.Stage, e.Message, e.Record, e.Timestamp,
 	)
+	if err == nil {
+		e.ID, _ = res.LastInsertId() // the id SQLite assigned to this row
+	}
+
+	// keep it in memory even if the DB write failed, so the API still shows it
+	s.errors[e.JobID] = append(s.errors[e.JobID], e)
 	return err
 }
 
@@ -44,11 +48,24 @@ func (s *ErrorStore) GetByJobID(jobID string) ([]*models.PipelineError, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	errors, ok := s.errors[jobID]
-	if !ok {
-		return []*models.PipelineError{}, nil
+	// return a copy of the slice so the caller never shares the backing
+	// array that Append keeps writing to
+	return append([]*models.PipelineError{}, s.errors[jobID]...), nil
+}
+
+// DeleteJob removes all errors and stored results for a job
+// (memory + SQLite). Used when a job is deleted via the API.
+func (s *ErrorStore) DeleteJob(jobID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	delete(s.errors, jobID)
+
+	if _, err := s.db.Exec(`DELETE FROM job_errors WHERE job_id = ?`, jobID); err != nil {
+		return err
 	}
-	return errors, nil
+	_, err := s.db.Exec(`DELETE FROM job_results WHERE job_id = ?`, jobID)
+	return err
 }
 
 // Count returns total number of errors for a job

@@ -11,25 +11,28 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"time"
 
 	_ "github.com/asishmindfire/data-processing-pipeline/docs"
 	"github.com/asishmindfire/data-processing-pipeline/internal/api"
 	"github.com/asishmindfire/data-processing-pipeline/internal/config"
 	"github.com/asishmindfire/data-processing-pipeline/internal/pipeline"
 	"github.com/asishmindfire/data-processing-pipeline/internal/store"
-	_ "modernc.org/sqlite"
 	httpSwagger "github.com/swaggo/http-swagger"
+	_ "modernc.org/sqlite"
 )
 
 func main() {
 	cfg := config.LoadConfig()
 
 	db, err := sql.Open("sqlite", cfg.DBPath)
-	db.SetMaxOpenConns(1)
 	if err != nil {
 		log.Fatalf("failed to open database: %v", err)
 	}
 	defer db.Close()
+	// SQLite allows one writer at a time: a single connection makes writes
+	// queue up instead of failing with "database is locked"
+	db.SetMaxOpenConns(1)
 
 	schema, err := os.ReadFile("migrations/001_init.sql")
 	if err != nil {
@@ -42,11 +45,21 @@ func main() {
 	jobStore := store.NewJobStore(db)
 	errorStore := store.NewErrorStore(db)
 	engine := pipeline.NewEngine(jobStore, errorStore, db)
-	handler := api.NewHandler(jobStore, errorStore, engine)
+	engine.SetDefaultTimeout(time.Duration(cfg.JobTimeoutSeconds) * time.Second)
+	handler := api.NewHandler(jobStore, errorStore, engine, api.Defaults{
+		ValidationWorkers: cfg.ValidationWorkers,
+		TransformWorkers:  cfg.TransformWorkers,
+	})
 	router := api.NewRouter(handler)
 
 	// Swagger UI at /swagger/index.html
 	router.PathPrefix("/swagger/").Handler(httpSwagger.WrapHandler)
+
+	// Sample input files at /testdata/..., so a job can use e.g.
+	// http://localhost:8080/testdata/sample.csv as a source without
+	// running a separate file server
+	router.PathPrefix("/testdata/").Handler(
+		http.StripPrefix("/testdata/", http.FileServer(http.Dir("testdata"))))
 
 	log.Printf("server running at http://localhost:%s", cfg.Port)
 	log.Fatal(http.ListenAndServe(":"+cfg.Port, router))

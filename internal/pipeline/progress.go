@@ -1,43 +1,98 @@
 package pipeline
 
 import (
-	"sync/atomic"
 	"time"
 
 	"github.com/asishmindfire/data-processing-pipeline/internal/models"
 )
 
-// ProgressEvent is sent by pipeline stages to report progress
+// Progress event types sent on progressCh.
+const (
+	EventRecordIngested  = "record_ingested"  // a record arrived from a source
+	EventRecordProcessed = "record_processed" // a record finished transformation
+	EventRecordError     = "record_error"     // a record was rejected
+	EventStageStart      = "stage_start"
+	EventStageEnd        = "stage_end"
+)
+
+// ProgressEvent is sent by pipeline stages to report progress.
 type ProgressEvent struct {
-	Type      string // "record_processed", "record_error", "stage_start", "stage_end"
-	Stage     string // "ingestion", "validation", "transformation", "aggregation", "export"
-	Timestamp time.Time
+	Type      string    // one of the Event* constants
+	Stage     string    // for stage events: "ingestion", "validation", ...
+	Timestamp time.Time // for stage events
 }
 
-// ProgressTracker holds live metrics for a running job.
-// processed and errors are updated atomically to allow concurrent writes
-// from multiple worker goroutines without mutex overhead.
+// ProgressTracker owns a job's live metrics.
+//
+// Only the tracker goroutine (RunProgressTracker) touches `metrics`, so no
+// mutex is needed here. After each event it hands a *copy* to publish
+// (usually JobStore.SetMetrics), which is what API readers see.
 type ProgressTracker struct {
-	processed  atomic.Int64
-	errors     atomic.Int64
-	totalCount int64
-	startTime  time.Time
-	metrics    *models.Metrics
-	latencies  map[string]time.Time // stage → start time
+	metrics   models.Metrics
+	stageFrom map[string]time.Time // stage -> start time
+	publish   func(models.Metrics)
 }
 
-// NewProgressTracker creates a ProgressTracker that updates the given Metrics pointer.
-// totalCount is the expected total number of records (used for percent complete).
-func NewProgressTracker(totalCount int64, metrics *models.Metrics) *ProgressTracker {
+// NewProgressTracker creates a tracker. publish is called with a snapshot
+// of the metrics after every event; it may be nil.
+func NewProgressTracker(start time.Time, publish func(models.Metrics)) *ProgressTracker {
+	if publish == nil {
+		publish = func(models.Metrics) {}
+	}
 	return &ProgressTracker{
-		totalCount: totalCount,
-		startTime:  time.Now(),
-		metrics:    metrics,
-		latencies:  make(map[string]time.Time),
+		metrics:   models.Metrics{StartTime: start},
+		stageFrom: make(map[string]time.Time),
+		publish:   publish,
 	}
 }
 
-// RunProgressTracker listens on progressCh and updates metrics
+// apply updates the metrics for one event.
+func (t *ProgressTracker) apply(event ProgressEvent) {
+	m := &t.metrics
+
+	switch event.Type {
+	case EventRecordIngested:
+		m.IngestedCount++
+	case EventRecordProcessed:
+		m.ProcessedCount++
+	case EventRecordError:
+		m.ErrorCount++
+	case EventStageStart:
+		t.stageFrom[event.Stage] = event.Timestamp
+	case EventStageEnd:
+		if start, ok := t.stageFrom[event.Stage]; ok {
+			end := event.Timestamp
+			m.StageLatencies = append(m.StageLatencies, models.StageLatency{
+				Stage:      event.Stage,
+				StartTime:  start,
+				EndTime:    &end,
+				DurationMs: end.Sub(start).Milliseconds(),
+			})
+		}
+	}
+
+	done := m.ProcessedCount + m.ErrorCount
+	m.PendingCount = m.IngestedCount - done
+
+	// The total is unknown while sources are still streaming, so percent is
+	// "share of records seen so far that have left the pipeline". The engine
+	// sets it to 100 when the job completes.
+	if m.IngestedCount > 0 {
+		m.PercentComplete = float64(done) / float64(m.IngestedCount) * 100
+	}
+	if elapsed := time.Since(m.StartTime).Seconds(); elapsed > 0 {
+		m.RecordsPerSec = float64(done) / elapsed
+	}
+}
+
+// Snapshot returns a copy of the current metrics. Only call it from the
+// tracker goroutine, or after RunProgressTracker has finished.
+func (t *ProgressTracker) Snapshot() models.Metrics {
+	return t.metrics.Clone()
+}
+
+// RunProgressTracker listens on progressCh until it is closed, updating and
+// publishing metrics after each event. doneCh is closed when it exits.
 func RunProgressTracker(
 	tracker *ProgressTracker,
 	progressCh <-chan ProgressEvent,
@@ -47,51 +102,8 @@ func RunProgressTracker(
 		defer close(doneCh)
 
 		for event := range progressCh {
-			switch event.Type {
-
-			case "record_processed":
-				tracker.processed.Add(1)
-
-			case "record_error":
-				tracker.errors.Add(1)
-
-			case "stage_start":
-				tracker.latencies[event.Stage] = event.Timestamp
-
-			case "stage_end":
-				start, ok := tracker.latencies[event.Stage]
-				if ok {
-					durationMs := event.Timestamp.Sub(start).Milliseconds()
-					endTime := event.Timestamp
-					tracker.metrics.StageLatencies = append(
-						tracker.metrics.StageLatencies,
-						models.StageLatency{
-							Stage:      event.Stage,
-							StartTime:  start,
-							EndTime:    &endTime,
-							DurationMs: durationMs,
-						},
-					)
-				}
-			}
-
-			// update metrics after every event
-			processed := tracker.processed.Load()
-			errors := tracker.errors.Load()
-			elapsed := time.Since(tracker.startTime).Seconds()
-
-			tracker.metrics.ProcessedCount = processed
-			tracker.metrics.ErrorCount = errors
-
-			// calculate records/sec rate
-			if elapsed > 0 {
-				tracker.metrics.RecordsPerSec = float64(processed) / elapsed
-			}
-
-			// calculate percent complete
-			if tracker.totalCount > 0 {
-				tracker.metrics.PercentComplete = float64(processed) / float64(tracker.totalCount) * 100
-			}
+			tracker.apply(event)
+			tracker.publish(tracker.Snapshot())
 		}
 	}()
 }
